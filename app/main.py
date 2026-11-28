@@ -9,11 +9,17 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from . import service
+from .merge import MergeError
 from .schemas import (
     ConfirmationIn,
+    MergeCreate,
+    MergeDetailOut,
+    MergeOut,
+    MergeSourceOut,
     SubmissionCreate,
     SubmissionOut,
     SubmissionSummary,
+    TiedPairingOut,
 )
 from .solver import InfeasibleError
 from .store import DEFAULT_DB_PATH, Store
@@ -40,7 +46,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
             "* 结论一致时直接判定；否则给出最少需核实片段，"
             "可用 `POST /submissions/{id}/confirmations` 补记后重算。\n"
             "* 无可行记录时拒绝提交，原有记录与结果保持不变。\n"
-            "* 最多 12 名球员、16 次换人、8 笔双候选换人。"
+            "* 最多 12 名球员、16 次换人、8 笔双候选换人。\n"
+            "* `POST /merges` 可将同一场的两份表合并：唯一最优配对另存新表，"
+            "并列时列出各组最优配对在两份原表中的事件下标。"
         ),
         version="1.0.0",
         lifespan=lifespan,
@@ -77,6 +85,20 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 }
             },
         )
+
+    @app.exception_handler(MergeError)
+    async def merge_handler(_: Request, exc: MergeError) -> JSONResponse:
+        detail: dict[str, Any] = {"code": exc.code, "message": exc.message}
+        if exc.reasons:
+            detail["reasons"] = exc.reasons
+        if exc.code == "ambiguous_pairing":
+            pairings = [
+                TiedPairingOut(**item).model_dump() for item in exc.extra["pairings"]
+            ]
+            detail["optimal_pair_count"] = exc.extra["optimal_pair_count"]
+            detail["pairings"] = pairings
+        code = 404 if exc.code == "not_found" else 422
+        return JSONResponse(status_code=code, content={"detail": detail})
 
     @app.get("/health", tags=["运维"], summary="健康检查")
     def health(store: Store = Depends(get_store)) -> dict[str, str]:
@@ -163,6 +185,78 @@ def create_app(db_path: str | None = None) -> FastAPI:
             code, message = value
             raise HTTPException(status_code=code, detail=message)
         return to_submission_out(value)
+
+    @app.post(
+        "/merges",
+        response_model=MergeOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["合表"],
+        summary="合并同一场比赛的两份换人表",
+        description=(
+            "由教练指定已保存的主表与副表。两表的名单、首发和比赛总秒数须一致，"
+            "每表最多 6 笔换人。时刻相差不超过 3 秒且有共同候选的换人才可配对，"
+            "每笔只能配一次，配对不得在两表各自的回放顺序中交叉。\n\n"
+            "唯一的最优配对会另存为可查询、可补记的新表并返回编号；"
+            "最优配对并列时返回 422 并列出各组方案在两份原表中的事件下标；"
+            "无解时返回 422 并说明原因。两份原表保持不变。"
+        ),
+    )
+    def create_merge(
+        payload: MergeCreate, store: Store = Depends(get_store)
+    ) -> MergeOut:
+        new_id, row = service.merge_sheets(
+            store, payload.main_submission_id, payload.secondary_submission_id
+        )
+        submission = store.get_submission(new_id)
+        assert submission is not None
+        return MergeOut(
+            id=new_id,
+            main_submission_id=row["main_submission_id"],
+            secondary_submission_id=row["secondary_submission_id"],
+            pair_count=row["pair_count"],
+            pairs=row["pairs"],
+            created_at=row["created_at"],
+            submission=to_submission_out(submission),
+        )
+
+    @app.get(
+        "/merges/{merge_id}",
+        response_model=MergeDetailOut,
+        tags=["合表"],
+        summary="查看合并记录及两份原表",
+    )
+    def get_merge(merge_id: str, store: Store = Depends(get_store)) -> MergeDetailOut:
+        row = store.get_merge(merge_id)
+        submission = store.get_submission(merge_id) if row is not None else None
+        if row is None or submission is None:
+            raise HTTPException(status_code=404, detail="合并记录不存在")
+        main = store.get_submission(row["main_submission_id"])
+        secondary = store.get_submission(row["secondary_submission_id"])
+        if main is None or secondary is None:
+            raise HTTPException(status_code=404, detail="合并记录的原表不存在")
+
+        def source(item: dict[str, Any]) -> MergeSourceOut:
+            return MergeSourceOut(
+                id=item["id"],
+                total_seconds=item["total_seconds"],
+                roster=item["roster"],
+                starters=item["starters"],
+                target_player=item["target_player"],
+                required_seconds=item["required_seconds"],
+                events=service.records_to_out(item["events"]),
+            )
+
+        return MergeDetailOut(
+            id=merge_id,
+            main_submission_id=row["main_submission_id"],
+            secondary_submission_id=row["secondary_submission_id"],
+            pair_count=row["pair_count"],
+            pairs=row["pairs"],
+            created_at=row["created_at"],
+            submission=to_submission_out(submission),
+            main=source(main),
+            secondary=source(secondary),
+        )
 
     return app
 

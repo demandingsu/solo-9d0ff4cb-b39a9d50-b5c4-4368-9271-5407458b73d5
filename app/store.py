@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS events (
     pairs_json          TEXT NOT NULL,
     PRIMARY KEY (submission_id, position)
 );
+
+CREATE TABLE IF NOT EXISTS merges (
+    submission_id           TEXT PRIMARY KEY REFERENCES submissions(id),
+    main_submission_id      TEXT NOT NULL,
+    secondary_submission_id TEXT NOT NULL,
+    pair_count              INTEGER NOT NULL,
+    pairs_json              TEXT NOT NULL,
+    created_at              TEXT NOT NULL
+);
 """
 
 
@@ -202,6 +211,86 @@ class Store:
                 )
             fresh = self.get_submission_unlocked(submission_id)
             return "updated", fresh
+
+    def insert_merge(
+        self,
+        *,
+        main_submission_id: str,
+        secondary_submission_id: str,
+        pair_count: int,
+        pairs: list[dict[str, Any]],
+        roster: list[str],
+        starters: list[str],
+        total_seconds: int,
+        target_player: str,
+        required_seconds: int,
+        events: list[dict[str, Any]],
+        status: str,
+        result: dict[str, Any],
+    ) -> str:
+        """Insert the merged sheet and its provenance in one transaction."""
+        submission_id = uuid.uuid4().hex
+        now = _now()
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO submissions (id, created_at, updated_at, status, "
+                "total_seconds, target_player, required_seconds, roster_json, "
+                "starters_json, result_json, revision) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (
+                    submission_id,
+                    now,
+                    now,
+                    status,
+                    total_seconds,
+                    target_player,
+                    required_seconds,
+                    json.dumps(roster, ensure_ascii=False),
+                    json.dumps(starters, ensure_ascii=False),
+                    json.dumps(result, ensure_ascii=False),
+                ),
+            )
+            self._write_events(conn, submission_id, events)
+            conn.execute(
+                "INSERT INTO merges (submission_id, main_submission_id, "
+                "secondary_submission_id, pair_count, pairs_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    submission_id,
+                    main_submission_id,
+                    secondary_submission_id,
+                    pair_count,
+                    json.dumps(pairs, ensure_ascii=False),
+                    now,
+                ),
+            )
+        return submission_id
+
+    def get_merge(self, submission_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM merges WHERE submission_id = ?", (submission_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "submission_id": row["submission_id"],
+            "main_submission_id": row["main_submission_id"],
+            "secondary_submission_id": row["secondary_submission_id"],
+            "pair_count": row["pair_count"],
+            "pairs": json.loads(row["pairs_json"]),
+            "created_at": row["created_at"],
+        }
+
+    @contextmanager
+    def merge_lock(self) -> Iterator[None]:
+        """Hold the store lock across a read-merge-write sequence.
+
+        ``get_submission_unlocked`` and ``insert_merge`` may then be used
+        without re-acquiring it, so two concurrent merges cannot interleave.
+        """
+        with self._lock:
+            yield
 
     def get_submission_unlocked(self, submission_id: str) -> dict[str, Any] | None:
         """Read one submission; caller must already hold the lock/txn."""

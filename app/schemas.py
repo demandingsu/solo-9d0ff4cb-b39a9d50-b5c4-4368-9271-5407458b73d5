@@ -316,3 +316,69 @@ class ConfirmationIn(BaseModel):
         ge=0, description="要补记的换人事件下标（见提交结果 events[].index）"
     )
     option: int = Field(ge=1, le=2, description="确定发生的候选选项，从 1 开始")
+
+
+class MergeCreate(BaseModel):
+    """Choose two stored sheets of the same match: a main and a secondary one."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "main_submission_id": "6f1c8d3e2b7a4c5d9e0f1a2b3c4d5e6f",
+                "secondary_submission_id": "0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d",
+            }
+        },
+    )
+
+    main_submission_id: str = Field(min_length=1, description="主表提交记录编号")
+    secondary_submission_id: str = Field(min_length=1, description="副表提交记录编号")
+
+
+class MergePairOut(BaseModel):
+    main_event_index: int
+    secondary_event_index: int
+    merged_event_index: int | None = Field(
+        description="该笔合并在新表中的事件下标；并列方案未另存表时为 null"
+    )
+    main_time: int
+    secondary_time: int
+    time: int = Field(description="合并后的时刻，取主表时刻")
+    candidates: list[PairOut] = Field(description="两表候选的交集，按主表候选顺序")
+
+
+class TiedPairingOut(BaseModel):
+    """One optimal pairing reported when no unique optimum exists."""
+
+    main_event_indexes: list[int] = Field(description="两份原表事件下标：主表")
+    secondary_event_indexes: list[int] = Field(description="两份原表事件下标：副表")
+    pairs: list[MergePairOut]
+
+
+class MergeOut(BaseModel):
+    id: str = Field(description="合并后新表的提交编号，可用于查询与补记")
+    main_submission_id: str
+    secondary_submission_id: str
+    pair_count: int
+    pairs: list[MergePairOut]
+    created_at: str
+    submission: SubmissionOut
+
+
+class MergeSourceOut(BaseModel):
+    """One source sheet of a merge, addressing events by stored index."""
+
+    id: str
+    total_seconds: int
+    roster: list[str]
+    starters: list[str]
+    target_player: str
+    required_seconds: int
+    events: list[EventOut]
+
+
+class MergeDetailOut(MergeOut):
+    main: MergeSourceOut
+    secondary: MergeSourceOut
+
+

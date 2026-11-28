@@ -225,3 +225,63 @@ def result_from_create(payload: SubmissionCreate) -> tuple[
         records=records,
     )
     return analysis.status, result, records
+
+
+def merge_sheets(
+    store: Any,
+    main_submission_id: str,
+    secondary_submission_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Merge two stored sheets and persist the winning result.
+
+    Returns ``(new_id, merge_row)``.  Raises :class:`app.merge.MergeError` with
+    ``code == "not_found"`` when either source is missing; nothing is written
+    unless a unique optimal merge exists.
+    """
+    from . import merge  # local import: merge imports this module
+
+    main_id = main_submission_id.strip()
+    secondary_id = secondary_submission_id.strip()
+    with store.merge_lock():
+        main = store.get_submission_unlocked(main_id)
+        secondary = store.get_submission_unlocked(secondary_id)
+        if main is None or secondary is None:
+            missing = [
+                entry
+                for entry, row in (("主表", main), ("副表", secondary))
+                if row is None
+            ]
+            raise merge.MergeError(
+                "not_found", f"{'、'.join(missing)}不存在，无法合并。"
+            )
+
+        plan = merge.plan_merge(main, secondary)
+        records = plan.records
+        analysis, result = solve_records(
+            roster=main["roster"],
+            starters=main["starters"],
+            total_seconds=main["total_seconds"],
+            target_player=main["target_player"],
+            required_seconds=main["required_seconds"],
+            records=records,
+        )
+        pair_payload = merge.pair_payload(plan)
+        new_id = store.insert_merge(
+            main_submission_id=main["id"],
+            secondary_submission_id=secondary["id"],
+            pair_count=plan.pair_count,
+            pairs=pair_payload,
+            roster=main["roster"],
+            starters=main["starters"],
+            total_seconds=main["total_seconds"],
+            target_player=main["target_player"],
+            required_seconds=main["required_seconds"],
+            events=records,
+            status=analysis.status,
+            result=result,
+        )
+        record = store.get_merge(new_id)
+        if record is None:  # defensive: just written
+            raise merge.MergeError("not_found", "合并结果写入后无法读取")
+        return new_id, record
+

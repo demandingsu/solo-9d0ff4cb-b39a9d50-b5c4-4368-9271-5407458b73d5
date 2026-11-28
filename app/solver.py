@@ -317,6 +317,43 @@ def _decision_table(
     return tuple(rows)
 
 
+def has_feasible(data: SolveInput) -> tuple[bool, list[str]]:
+    """Return whether any candidate completion replays without contradiction.
+
+    This is a cheap pre-check for generated sheets: it stops at the first
+    feasible completion but otherwise applies exactly the same constraints as
+    :func:`analyze`.  When nothing works, ``reasons`` carries representative
+    explanations for the rejection.
+    """
+    ordered, sub_no = _prepare(data.events)
+    _validate(data)
+
+    variables = [
+        event
+        for event in data.events
+        if event.kind == "substitution"
+        and len(event.pairs) > 1
+        and event.selected_option is None
+    ]
+    domains = [range(1, len(event.pairs) + 1) for event in variables]
+
+    reasons: list[str] = []
+    for combination in product(*domains):
+        choices = {
+            event.index: option
+            for event, option in zip(variables, combination)
+        }
+        played, reason = _simulate(data, ordered, sub_no, choices)
+        if played is not None:
+            return True, []
+        if reason and reason not in reasons and len(reasons) < 5:
+            reasons.append(reason)
+
+    if not reasons:
+        reasons.append("没有任何一组候选选项能同时满足换人和进球约束")
+    return False, reasons
+
+
 def analyze(data: SolveInput) -> Analysis:
     """Enumerate all feasible records and derive the verification answer."""
     ordered, sub_no = _prepare(data.events)

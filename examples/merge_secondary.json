@@ -1,0 +1,30 @@
+{
+  "roster": ["陈一", "李二", "王三", "赵四", "孙五", "周六", "吴七", "郑八"],
+  "starters": ["陈一", "李二", "王三", "赵四", "孙五"],
+  "total_seconds": 5400,
+  "target_player": "赵四",
+  "required_seconds": 4000,
+  "events": [
+    {
+      "kind": "substitution",
+      "time": 902,
+      "pairs": [
+        { "off_player": "王三", "on_player": "周六" }
+      ]
+    },
+    {
+      "kind": "substitution",
+      "time": 2702,
+      "pairs": [
+        { "off_player": "孙五", "on_player": "吴七" }
+      ]
+    },
+    {
+      "kind": "substitution",
+      "time": 4202,
+      "pairs": [
+        { "off_player": "赵四", "on_player": "王三" }
+      ]
+    }
+  ]
+}
